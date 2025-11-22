@@ -94,6 +94,13 @@ export const OPTIMAL_CHUNK_SIZE_VIDEO = 25 * 1024 * 1024; // 25MB for best video
 export const SMALL_CHUNK_WARNING_THRESHOLD = 10 * 1024 * 1024; // Warn if video chunks < 10MB
 
 // ============================================================================
+// ORDFS Stream Chunking Configuration
+// ============================================================================
+
+// Fixed chunk size for ORDFS streaming protocol (1MB chunks)
+export const STREAM_CHUNK_SIZE = 1 * 1024 * 1024; // 1MB
+
+// ============================================================================
 // Retry Configuration
 // ============================================================================
 

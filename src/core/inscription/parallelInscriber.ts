@@ -34,7 +34,7 @@ import { PrivateKey, Transaction, SatoshisPerKilobyte, P2PKH, Utils, OP, Script 
 import type { Utxo } from 'js-1sat-ord';
 import type { IndexerService } from '../../lib/service-providers/IndexerService.js';
 import type { InscribedFile } from './inscription.types.js';
-import { createOrdinals, B_PREFIX } from 'js-1sat-ord';
+import { createOrdinals, sendOrdinals, B_PREFIX } from 'js-1sat-ord';
 import { splitUtxoForParallelInscription } from './utxoSplitter.js';
 import { INSCRIPTION_OUTPUT_SATS, DEFAULT_SATS_PER_KB } from '../../utils/constants.js';
 import { CONTENT_PATH } from '../../lib/service-providers/gorilla-pool/constants.js';
@@ -46,11 +46,13 @@ import {
   RETRY_INITIAL_DELAY_MS,
   RETRY_MAX_DELAY_MS,
 } from '../../utils/constants.js';
+import { splitIntoStreamChunks, inscribeStreamedFile } from '../chunking/index.js';
+import type { StreamInscriptionResult } from '../chunking/index.js';
 
 /**
  * Type of inscription
  */
-export type InscriptionType = 'ordinal' | 'bfile';
+export type InscriptionType = 'ordinal' | 'bfile' | 'stream';
 
 /**
  * Progress callback for reporting inscription progress
@@ -79,6 +81,8 @@ export interface InscriptionJob {
   chunkIndex?: number;
   /** Total chunks if this is part of a chunked file, undefined otherwise */
   totalChunks?: number;
+  /** Stream chunk size (only for stream type jobs) */
+  streamChunkSize?: number;
 }
 
 /**
@@ -88,6 +92,8 @@ export interface JobFeeCalculation {
   job: InscriptionJob;
   exactFee: number;
   requiredSats: number; // exactFee + INSCRIPTION_OUTPUT_SATS
+  /** For stream jobs: individual UTXO amounts for each transaction (N+1 UTXOs) */
+  utxoAmounts?: number[];
 }
 
 /**
@@ -182,6 +188,84 @@ async function calculateExactJobFee(
     });
 
     placeholderTx = placeholderResult.tx;
+  } else if (job.type === 'stream') {
+    // For stream jobs, calculate total fee for all N+1 transactions
+    if (!job.streamChunkSize) {
+      throw new Error('Stream jobs must have streamChunkSize defined');
+    }
+
+    const chunks = splitIntoStreamChunks(job.content, job.streamChunkSize);
+    let totalFee = 0;
+    const utxoAmounts: number[] = [];
+
+    // Calculate fee for first chunk (createOrdinals)
+    const firstChunkBase64 = chunks[0].toString('base64');
+    const firstChunkResult = await createOrdinals({
+      utxos: [placeholderUtxo],
+      destinations: [
+        {
+          address: job.destinationAddress,
+          inscription: {
+            dataB64: firstChunkBase64,
+            contentType: `${job.contentType}; stream=ordfs`,
+          },
+        },
+      ],
+      paymentPk: paymentKey,
+      satsPerKb,
+    });
+    const firstChunkFee = firstChunkResult.tx.getFee();
+    totalFee += firstChunkFee;
+    utxoAmounts.push(firstChunkFee);
+
+    // Create placeholder ordinal UTXO for continuation chunks
+    const placeholderOrdinalUtxo = createPlaceholderUtxo(1, job.destinationAddress);
+
+    // Calculate fees for continuation chunks (sendOrdinals with inscription)
+    for (let i = 1; i < chunks.length; i++) {
+      const chunkBase64 = chunks[i].toString('base64');
+      const continuationResult = await sendOrdinals({
+        ordinals: [placeholderOrdinalUtxo],
+        paymentUtxos: [placeholderUtxo],
+        destinations: [
+          {
+            address: job.destinationAddress,
+            inscription: {
+              dataB64: chunkBase64,
+              contentType: 'ordfs/stream',
+            },
+          },
+        ],
+        ordPk: paymentKey,
+        paymentPk: paymentKey,
+        satsPerKb,
+      });
+      const continuationFee = continuationResult.tx.getFee();
+      totalFee += continuationFee;
+      utxoAmounts.push(continuationFee);
+    }
+
+    // Calculate fee for burn transaction (sendOrdinals with empty destinations)
+    const burnResult = await sendOrdinals({
+      ordinals: [placeholderOrdinalUtxo],
+      paymentUtxos: [placeholderUtxo],
+      destinations: [],
+      ordPk: paymentKey,
+      paymentPk: paymentKey,
+      satsPerKb,
+      enforceUniformSend: false,
+    });
+    const burnFee = burnResult.tx.getFee();
+    totalFee += burnFee;
+    utxoAmounts.push(burnFee);
+
+    // Return total fee for all N+1 transactions with individual UTXO amounts
+    return {
+      job,
+      exactFee: totalFee,
+      requiredSats: totalFee,
+      utxoAmounts,
+    };
   } else {
     // Build placeholder B file transaction
     placeholderTx = new Transaction();
@@ -262,8 +346,9 @@ export async function calculateAllJobFees(
 
 /**
  * Splits UTXOs upfront for all inscription jobs
- * Creates perfectly-sized UTXOs (one per job) in a SINGLE transaction
- * Each UTXO has EXACT satoshis needed (no change outputs on inscription txs)
+ * Creates perfectly-sized UTXOs in a SINGLE transaction
+ * For regular jobs: one UTXO per job
+ * For stream jobs: N+1 UTXOs (based on utxoAmounts array)
  */
 export async function prepareUtxosForJobs(
   paymentKey: PrivateKey,
@@ -274,17 +359,34 @@ export async function prepareUtxosForJobs(
   seedUtxo?: Utxo,
   spentUtxos?: Set<string>,
   onProgress?: ProgressCallback
-): Promise<{ utxos: Utxo[]; splitTxid: string }> {
-  onProgress?.(`💰 Preparing ${feeCalculations.length} perfectly-sized UTXOs...`);
+): Promise<{ utxos: Utxo[]; splitTxid: string; jobUtxoRanges: Map<number, { start: number; count: number }> }> {
+  // Build flat array of UTXO amounts and track which UTXOs belong to which job
+  const exactSatAmounts: number[] = [];
+  const jobUtxoRanges = new Map<number, { start: number; count: number }>();
 
-  const exactSatAmounts = feeCalculations.map((calc) => calc.requiredSats);
+  for (let i = 0; i < feeCalculations.length; i++) {
+    const calc = feeCalculations[i];
+    const startIndex = exactSatAmounts.length;
+
+    if (calc.utxoAmounts) {
+      // Stream job: add N+1 UTXOs
+      exactSatAmounts.push(...calc.utxoAmounts);
+      jobUtxoRanges.set(i, { start: startIndex, count: calc.utxoAmounts.length });
+    } else {
+      // Regular job: add 1 UTXO
+      exactSatAmounts.push(calc.requiredSats);
+      jobUtxoRanges.set(i, { start: startIndex, count: 1 });
+    }
+  }
+
+  onProgress?.(`💰 Preparing ${exactSatAmounts.length} perfectly-sized UTXOs for ${feeCalculations.length} jobs...`);
 
   // Always split for all jobs to ensure unique UTXOs
   // (Reusing existing UTXOs would cause double-spends within the same wave)
   const splitResult = await splitUtxoForParallelInscription(
     paymentKey,
     indexer,
-    feeCalculations.length,
+    exactSatAmounts.length,
     exactSatAmounts,
     satsPerKb,
     dryRun,
@@ -303,7 +405,7 @@ export async function prepareUtxosForJobs(
     `✓ All UTXOs prepared (${splitResult.utxos.length} UTXOs in 1 transaction: ${splitResult.txid.slice(0, 16)}...)`
   );
 
-  return { utxos: splitResult.utxos, splitTxid: splitResult.txid };
+  return { utxos: splitResult.utxos, splitTxid: splitResult.txid, jobUtxoRanges };
 }
 
 /**
@@ -527,6 +629,7 @@ export async function broadcastAllTransactions(
 async function buildAndBroadcastInBatches(
   jobs: InscriptionJob[],
   utxos: Utxo[],
+  jobUtxoRanges: Map<number, { start: number; count: number }>,
   paymentKey: PrivateKey,
   indexer: IndexerService,
   satsPerKb: number = DEFAULT_SATS_PER_KB,
@@ -534,24 +637,95 @@ async function buildAndBroadcastInBatches(
   dryRun: boolean = false,
   onProgress?: ProgressCallback
 ): Promise<InscriptionResult[]> {
-  const totalJobs = jobs.length;
-  const batchCount = Math.ceil(totalJobs / batchSize);
   const results: InscriptionResult[] = [];
 
+  // Separate stream jobs from regular jobs
+  const streamJobIndices: number[] = [];
+  const regularJobIndices: number[] = [];
+
+  for (let i = 0; i < jobs.length; i++) {
+    if (jobs[i].type === 'stream') {
+      streamJobIndices.push(i);
+    } else {
+      regularJobIndices.push(i);
+    }
+  }
+
+  // Process stream jobs sequentially
+  for (const index of streamJobIndices) {
+    const job = jobs[index];
+
+    if (!job.streamChunkSize) {
+      throw new Error(`Stream job ${job.id} missing streamChunkSize`);
+    }
+
+    onProgress?.(`Processing stream file: ${job.originalPath}...`);
+
+    // Get the UTXOs for this stream job using the range mapping
+    const range = jobUtxoRanges.get(index);
+    if (!range) {
+      throw new Error(`No UTXO range found for job ${index}`);
+    }
+
+    const streamUtxos = utxos.slice(range.start, range.start + range.count);
+
+    const streamResult = await inscribeStreamedFile(
+      job.content,
+      job.contentType,
+      streamUtxos,
+      paymentKey,
+      indexer,
+      satsPerKb,
+      dryRun,
+      job.destinationAddress,
+      job.streamChunkSize,
+      onProgress
+    );
+
+    // Convert StreamInscriptionResult to InscriptionResult
+    const inscription: InscribedFile = {
+      originalPath: job.originalPath,
+      txid: streamResult.txid,
+      vout: streamResult.vout,
+      urlPath: streamResult.urlPath,
+      size: streamResult.totalSize,
+      contentHash: createHash('sha256').update(job.content).digest('hex'),
+      isStreamed: true,
+      streamChain: streamResult.streamChain,
+    };
+
+    results.push({
+      job,
+      inscription,
+    });
+
+    onProgress?.(`✓ Stream file complete: ${job.originalPath}`);
+  }
+
+  // Process regular jobs with existing batch logic
+  const regularJobs = regularJobIndices.map((i) => jobs[i]);
+  const regularJobRanges = regularJobIndices.map((i) => jobUtxoRanges.get(i)!);
+
+  const totalJobs = regularJobs.length;
+  const batchCount = Math.ceil(totalJobs / batchSize);
+
   // Detect if this is a chunked file
-  const isChunked = jobs.length > 1 && jobs[0].chunkIndex !== undefined;
+  const isChunked = regularJobs.length > 1 && regularJobs[0].chunkIndex !== undefined;
 
   if (isChunked) {
     onProgress?.(`Processing large files (${totalJobs} chunks in ${batchCount} batches)`);
-  } else {
+  } else if (totalJobs > 0) {
     onProgress?.(`Processing ${totalJobs} file(s) in ${batchCount} batch(es)`);
   }
 
   for (let batchIndex = 0; batchIndex < batchCount; batchIndex++) {
     const batchStart = batchIndex * batchSize;
     const batchEnd = Math.min(batchStart + batchSize, totalJobs);
-    const batchJobs = jobs.slice(batchStart, batchEnd);
-    const batchUtxos = utxos.slice(batchStart, batchEnd);
+    const batchJobs = regularJobs.slice(batchStart, batchEnd);
+    const batchRanges = regularJobRanges.slice(batchStart, batchEnd);
+
+    // Extract UTXOs for this batch using the ranges
+    const batchUtxos = batchRanges.map((range) => utxos[range.start]);
 
     if (isChunked) {
       onProgress?.(`Building chunks ${batchStart + 1}-${batchEnd} of ${totalJobs}...`);
@@ -650,7 +824,7 @@ export async function parallelInscribe(
   const totalCost = feeCalculations.reduce((sum, calc) => sum + calc.exactFee, 0);
 
   // Phase 2: Prepare perfectly-sized UTXOs (one split transaction)
-  const { utxos, splitTxid } = await prepareUtxosForJobs(
+  const { utxos, splitTxid, jobUtxoRanges } = await prepareUtxosForJobs(
     paymentKey,
     indexer,
     feeCalculations,
@@ -665,6 +839,7 @@ export async function parallelInscribe(
   const results = await buildAndBroadcastInBatches(
     jobs,
     utxos,
+    jobUtxoRanges,
     paymentKey,
     indexer,
     satsPerKb,

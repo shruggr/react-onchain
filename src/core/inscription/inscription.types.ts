@@ -17,7 +17,7 @@ export interface InscribedFile {
   vout: number;
   /** URL path for the inscription (e.g., "/content/txid_vout") */
   urlPath: string;
-  /** File size in bytes (total size for chunked files) */
+  /** File size in bytes (total size for chunked/streamed files) */
   size: number;
   /** SHA256 hash of original file content (before rewriting) - optional for backward compatibility */
   contentHash?: string;
@@ -25,10 +25,14 @@ export interface InscribedFile {
   dependencyHash?: string;
   /** Whether this file was reused from cache (not newly inscribed) */
   cached?: boolean;
-  /** Whether this file was chunked during inscription */
+  /** Whether this file was chunked during inscription (parallel B protocol chunks) */
   isChunked?: boolean;
   /** Number of chunks (only present if isChunked is true) */
   chunkCount?: number;
   /** Array of chunk references (only present if isChunked is true) */
   chunks?: ChunkReference[];
+  /** Whether this file was streamed during inscription (ORDFS spending chain) */
+  isStreamed?: boolean;
+  /** Array of stream chunk references (only present if isStreamed is true) */
+  streamChain?: ChunkReference[];
 }

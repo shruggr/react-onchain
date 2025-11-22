@@ -81,6 +81,16 @@ export function registerDeployCommand(program: Command): void {
       envConfig.appName
     )
     .option('--directory', 'Use ordfs directory inscription (ordfs/dir) instead of flat structure')
+    .option(
+      '--stream-chunking',
+      'Use ORDFS stream chunking instead of parallel B protocol chunks',
+      envConfig.useStreamChunking
+    )
+    .option(
+      '--stream-chunk-size <bytes>',
+      'Chunk size for stream chunking in bytes (default: 1MB)',
+      String(envConfig.streamChunkSize)
+    )
     .action(async (options) => {
       try {
         // Set debug mode if flag is present
@@ -194,6 +204,10 @@ export function registerDeployCommand(program: Command): void {
           versioningOriginInscription: options.versioningOriginInscription,
           appName: options.appName!,
           useDirectoryInscription: options.directory,
+          useStreamChunking: options.streamChunking,
+          streamChunkSize: options.streamChunkSize
+            ? parseInt(options.streamChunkSize, 10)
+            : undefined,
         };
 
         // Phase 7: Execute deployment with progress tracking

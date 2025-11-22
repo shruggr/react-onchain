@@ -208,22 +208,36 @@ export async function prepareWaveJobs(
       !context.disableChunking && shouldChunkFile(fileSize, filePath, context.chunkThreshold);
 
     if (needsChunking) {
-      // Create jobs for each chunk
-      // Pass filePath to enable progressive chunking for video files
-      const chunks = splitFileIntoChunks(content, context.chunkSize, filePath);
-
-      for (let i = 0; i < chunks.length; i++) {
+      if (context.useStreamChunking) {
+        // Create single stream job for ORDFS stream chunking
         jobs.push({
-          id: `chunk-${filePath}-${i}`,
-          type: 'bfile', // Chunks are B files
+          id: `stream-${filePath}`,
+          type: 'stream',
           filePath: fileRef.absolutePath,
-          originalPath: `${filePath}.chunk${i}`,
-          contentType: 'application/octet-stream',
-          content: chunks[i],
+          originalPath: filePath,
+          contentType: fileRef.contentType,
+          content,
           destinationAddress: context.destinationAddress,
-          chunkIndex: i,
-          totalChunks: chunks.length,
+          streamChunkSize: context.streamChunkSize,
         });
+      } else {
+        // Create jobs for each chunk (parallel B protocol chunks)
+        // Pass filePath to enable progressive chunking for video files
+        const chunks = splitFileIntoChunks(content, context.chunkSize, filePath);
+
+        for (let i = 0; i < chunks.length; i++) {
+          jobs.push({
+            id: `chunk-${filePath}-${i}`,
+            type: 'bfile', // Chunks are B files
+            filePath: fileRef.absolutePath,
+            originalPath: `${filePath}.chunk${i}`,
+            contentType: 'application/octet-stream',
+            content: chunks[i],
+            destinationAddress: context.destinationAddress,
+            chunkIndex: i,
+            totalChunks: chunks.length,
+          });
+        }
       }
     } else {
       // Regular file job - use B files for most content, ordinals for special cases

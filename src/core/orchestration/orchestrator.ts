@@ -159,6 +159,8 @@ export async function deployToChain(
     ordinalContentUrl,
     ordinalIndexerUrl,
     useDirectoryInscription,
+    useStreamChunking,
+    streamChunkSize,
   } = config;
 
   const primaryContentUrl = ordinalContentUrl || envConfig.ordinalContentUrl;
@@ -263,6 +265,8 @@ export async function deployToChain(
     chunkThreshold: DEFAULT_CHUNK_THRESHOLD,
     chunkSize: DEFAULT_CHUNK_SIZE,
     disableChunking: false,
+    useStreamChunking: useStreamChunking || envConfig.useStreamChunking,
+    streamChunkSize: streamChunkSize || envConfig.streamChunkSize,
     serviceWorkerUrl: undefined,
   };
 

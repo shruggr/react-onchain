@@ -37,6 +37,12 @@ export interface DeploymentConfig {
   /** App name for versioning inscription - required */
   appName: string;
 
+  // Chunking options
+  /** Use ORDFS stream chunking instead of parallel B protocol chunks */
+  useStreamChunking?: boolean;
+  /** Chunk size for stream chunking (default: 1MB) */
+  streamChunkSize?: number;
+
   // Directory inscription mode
   /** Use ordfs directory inscription (ordfs/dir) instead of flat file structure */
   useDirectoryInscription?: boolean;
@@ -151,6 +157,8 @@ export interface WaveJobContext {
   chunkThreshold: number;
   chunkSize: number;
   disableChunking: boolean;
+  useStreamChunking: boolean;
+  streamChunkSize: number;
   serviceWorkerUrl?: string; // Set if service worker has been inscribed
 }
 

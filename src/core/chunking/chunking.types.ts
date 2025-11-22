@@ -4,7 +4,7 @@
  */
 
 /**
- * Reference to a single chunk in a chunked file
+ * Reference to a single chunk (used for both parallel B protocol chunks and ORDFS stream chunks)
  */
 export interface ChunkReference {
   /** Chunk sequence number (0, 1, 2, ...) */

@@ -37,6 +37,10 @@ export const DEFAULT_CONFIG = {
   // Transaction settings,
   satsPerKb: DEFAULT_SATS_PER_KB,
 
+  // Chunking settings
+  useStreamChunking: false,
+  streamChunkSize: 1024 * 1024, // 1MB default
+
   // Build settings
   buildDir: './dist',
   manifestFile: 'deployment-manifest.json',
@@ -82,6 +86,10 @@ export const config = {
 
   // Transaction settings
   satsPerKb: getEnvOrDefault('SATS_PER_KB', DEFAULT_CONFIG.satsPerKb),
+
+  // Chunking options
+  useStreamChunking: getEnvOrDefault('USE_STREAM_CHUNKING', DEFAULT_CONFIG.useStreamChunking),
+  streamChunkSize: getEnvOrDefault('STREAM_CHUNK_SIZE', DEFAULT_CONFIG.streamChunkSize),
 
   // Versioning options
   appName: process.env.APP_NAME,
