@@ -36,6 +36,10 @@ export interface DeploymentConfig {
   versioningOriginInscription?: string;
   /** App name for versioning inscription - required */
   appName: string;
+
+  // Directory inscription mode
+  /** Use ordfs directory inscription (ordfs/dir) instead of flat file structure */
+  useDirectoryInscription?: boolean;
 }
 
 /**

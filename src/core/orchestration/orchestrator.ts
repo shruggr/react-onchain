@@ -19,6 +19,7 @@ import {
 import { handleServiceWorkerInscription } from '../service-worker/inscriber.js';
 import { handleHtmlInscription } from '../html/inscriber.js';
 import { analyzeCachedFiles } from '../caching/analyzer.js';
+import { inscribeDirectoryStructure } from '../directory/inscriber.js';
 import { checkVersionExists, VERSIONING_ENABLED } from '../versioning/versioningHandler.js';
 import type {
   DeploymentConfig,
@@ -157,6 +158,7 @@ export async function deployToChain(
     appName,
     ordinalContentUrl,
     ordinalIndexerUrl,
+    useDirectoryInscription,
   } = config;
 
   const primaryContentUrl = ordinalContentUrl || envConfig.ordinalContentUrl;
@@ -228,21 +230,30 @@ export async function deployToChain(
   const htmlFiles: string[] = [];
   const nonHtmlWaves: string[][] = [];
 
-  for (const wave of waves) {
-    const waveHtmlFiles = wave.filter((f) => isIndexHtmlFile(f));
-    const waveNonHtmlFiles = wave.filter((f) => !isIndexHtmlFile(f));
+  if (useDirectoryInscription) {
+    // Directory mode: inscribe all files together (no URL rewriting needed)
+    // Flatten all waves into a single wave since there are no dependencies
+    const allFiles = waves.flat();
+    nonHtmlWaves.push(allFiles);
+    callbacks?.onProgress?.(`📊 Directory mode: ${allFiles.length} file(s) in single wave`);
+  } else {
+    // Flat mode: separate HTML for special ordinal chain handling
+    for (const wave of waves) {
+      const waveHtmlFiles = wave.filter((f) => isIndexHtmlFile(f));
+      const waveNonHtmlFiles = wave.filter((f) => !isIndexHtmlFile(f));
 
-    if (waveHtmlFiles.length > 0) {
-      htmlFiles.push(...waveHtmlFiles);
+      if (waveHtmlFiles.length > 0) {
+        htmlFiles.push(...waveHtmlFiles);
+      }
+      if (waveNonHtmlFiles.length > 0) {
+        nonHtmlWaves.push(waveNonHtmlFiles);
+      }
     }
-    if (waveNonHtmlFiles.length > 0) {
-      nonHtmlWaves.push(waveNonHtmlFiles);
-    }
+
+    callbacks?.onProgress?.(
+      `📊 Wave structure: ${nonHtmlWaves.length} wave(s), HTML inscribed separately`
+    );
   }
-
-  callbacks?.onProgress?.(
-    `📊 Wave structure: ${nonHtmlWaves.length} wave(s), HTML inscribed separately`
-  );
 
   // Step 6: Process waves
   const jobContext: WaveJobContext = {
@@ -315,35 +326,78 @@ export async function deployToChain(
     jobContext.serviceWorkerUrl = swResult.serviceWorkerInscription.urlPath;
   }
 
-  // Step 8: Inscribe HTML as 1-sat ordinal chain
-  const htmlResult = await handleHtmlInscription(
-    htmlFiles,
-    graph,
-    buildDir,
-    urlMap,
-    versioningOriginResult.finalVersioningOriginInscription,
-    jobContext.serviceWorkerUrl,
-    htmlOriginInscription,
-    paymentPk,
-    indexer,
-    destinationAddress,
-    satsPerKb,
-    dryRun || false,
-    version,
-    callbacks
-  );
+  // Step 8: Create entry point (HTML ordinal chain OR directory structure)
+  let entryPoint: InscribedFile;
+  let finalHtmlOriginInscription: string | undefined;
+  let finalHtmlLatestInscription: string | undefined;
 
-  waveResults.inscriptions.push(htmlResult.entryPoint);
-  totalSize += htmlResult.entryPoint.size;
-  if (htmlResult.txid) {
-    txids.add(htmlResult.txid);
+  if (useDirectoryInscription) {
+    // Directory mode: create directory structure
+    callbacks?.onProgress?.('\n📁 Creating directory structure...');
+
+    const directoryResult = await inscribeDirectoryStructure(
+      waveResults.inscriptions,
+      paymentPk,
+      indexer,
+      destinationAddress,
+      satsPerKb || DEFAULT_SATS_PER_KB,
+      dryRun || false,
+      htmlOriginInscription, // Use htmlOriginInscription as root directory origin
+      undefined, // seedUtxo
+      spentUtxos,
+      callbacks?.onProgress
+    );
+
+    entryPoint = directoryResult.directory;
+
+    // Add all directory inscriptions to the inscription list
+    for (const dirInscription of directoryResult.allDirectories) {
+      waveResults.inscriptions.push(dirInscription);
+      totalSize += dirInscription.size;
+      if (dirInscription.txid) {
+        txids.add(dirInscription.txid);
+      }
+    }
+
+    finalHtmlOriginInscription = extractOutpointFromFile(entryPoint);
+    finalHtmlLatestInscription = extractOutpointFromFile(entryPoint);
+
+    callbacks?.onProgress?.(`✓ Directory structure created: ${entryPoint.urlPath}`);
+  } else {
+    // Flat mode: inscribe HTML as 1-sat ordinal chain
+    const htmlResult = await handleHtmlInscription(
+      htmlFiles,
+      graph,
+      buildDir,
+      urlMap,
+      versioningOriginResult.finalVersioningOriginInscription,
+      jobContext.serviceWorkerUrl,
+      htmlOriginInscription,
+      paymentPk,
+      indexer,
+      destinationAddress,
+      satsPerKb,
+      dryRun || false,
+      version,
+      callbacks
+    );
+
+    entryPoint = htmlResult.entryPoint;
+    waveResults.inscriptions.push(htmlResult.entryPoint);
+    totalSize += htmlResult.entryPoint.size;
+    if (htmlResult.txid) {
+      txids.add(htmlResult.txid);
+    }
+
+    finalHtmlOriginInscription = htmlResult.finalHtmlOriginInscription;
+    finalHtmlLatestInscription = extractOutpointFromFile(htmlResult.entryPoint);
   }
 
   // Step 9: Update versioning inscription
   const versioningMetadataResult = await handleVersioningMetadataUpdate(
     versioningOriginResult.finalVersioningOriginInscription,
     versioningOriginInscription,
-    htmlResult.entryPoint,
+    entryPoint,
     paymentPk,
     version,
     versionDescription,
@@ -357,18 +411,18 @@ export async function deployToChain(
     txids.add(versioningMetadataResult.txid);
   }
 
-  callbacks?.onDeploymentComplete?.(htmlResult.entryPoint.urlPath);
+  callbacks?.onDeploymentComplete?.(entryPoint.urlPath);
 
   return {
-    entryPointUrl: htmlResult.entryPoint.urlPath,
+    entryPointUrl: entryPoint.urlPath,
     inscriptions: waveResults.inscriptions,
     totalCost,
     totalSize,
     txids: Array.from(txids),
     versioningOriginInscription: versioningOriginResult.finalVersioningOriginInscription,
     versioningLatestInscription: versioningMetadataResult.latestVersioningInscription,
-    htmlOriginInscription: htmlResult.finalHtmlOriginInscription,
-    htmlLatestInscription: extractOutpointFromFile(htmlResult.entryPoint),
+    htmlOriginInscription: finalHtmlOriginInscription,
+    htmlLatestInscription: finalHtmlLatestInscription,
     version,
     versionDescription,
     buildDir,

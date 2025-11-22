@@ -80,6 +80,7 @@ export function registerDeployCommand(program: Command): void {
       'Application name for new versioning origin inscription',
       envConfig.appName
     )
+    .option('--directory', 'Use ordfs directory inscription (ordfs/dir) instead of flat structure')
     .action(async (options) => {
       try {
         // Set debug mode if flag is present
@@ -192,6 +193,7 @@ export function registerDeployCommand(program: Command): void {
           versionDescription: options.versionDescription!,
           versioningOriginInscription: options.versioningOriginInscription,
           appName: options.appName!,
+          useDirectoryInscription: options.directory,
         };
 
         // Phase 7: Execute deployment with progress tracking
