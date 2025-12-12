@@ -81,6 +81,10 @@ export function registerDeployCommand(program: Command): void {
       envConfig.appName
     )
     .option('--directory', 'Use ordfs directory inscription (ordfs/dir) instead of flat structure')
+    .option(
+      '--preview <directory>',
+      'Preview mode: build transactions and save to directory instead of broadcasting'
+    )
     .action(async (options) => {
       try {
         // Set debug mode if flag is present
@@ -187,6 +191,7 @@ export function registerDeployCommand(program: Command): void {
           changeAddress: options.change,
           satsPerKb: parseInt(options.satsPerKb, 10),
           dryRun: options.dryRun,
+          previewDir: options.preview,
           ordinalContentUrl: options.ordinalContentUrl,
           ordinalIndexerUrl: options.ordinalIndexerUrl,
           version: options.versionTag!,
@@ -211,33 +216,39 @@ export function registerDeployCommand(program: Command): void {
         displayVersioningInfo(result, isFirstDeployment);
         displayAdditionalCommands();
 
-        // Phase 9: Save artifacts
-        const manifest = generateManifest(result);
-        const outputManifestPath = options.dryRun
-          ? options.manifest.replace('.json', '-dry-run.json')
-          : options.manifest;
-        const history = await saveManifestWithHistory(
-          manifest,
-          outputManifestPath,
-          result.versioningOriginInscription,
-          result.htmlOriginInscription
-        );
+        // Phase 9: Save artifacts (skip if preview mode)
+        if (!options.preview) {
+          const manifest = generateManifest(result);
+          const outputManifestPath = options.dryRun
+            ? options.manifest.replace('.json', '-dry-run.json')
+            : options.manifest;
+          const history = await saveManifestWithHistory(
+            manifest,
+            outputManifestPath,
+            result.versioningOriginInscription,
+            result.htmlOriginInscription
+          );
 
-        if (!options.dryRun) {
-          await saveDeploymentEnv({
-            paymentKey: options.paymentKey!,
-            buildDir: buildDir,
-            appName: options.appName!,
-            versioningOriginInscription: result.versioningOriginInscription,
-            htmlOriginInscription: result.htmlOriginInscription,
-            ordinalContentUrl: result.ordinalContentUrl || envConfig.ordinalContentUrl,
-            satsPerKb: parseInt(options.satsPerKb || String(DEFAULT_SATS_PER_KB), 10),
-          });
+          if (!options.dryRun) {
+            await saveDeploymentEnv({
+              paymentKey: options.paymentKey!,
+              buildDir: buildDir,
+              appName: options.appName!,
+              versioningOriginInscription: result.versioningOriginInscription,
+              htmlOriginInscription: result.htmlOriginInscription,
+              ordinalContentUrl: result.ordinalContentUrl || envConfig.ordinalContentUrl,
+              satsPerKb: parseInt(options.satsPerKb || String(DEFAULT_SATS_PER_KB), 10),
+            });
+          }
+
+          // Phase 10: Display save confirmations & final messages
+          displayManifestSaved(manifestPath, history.totalDeployments, !!options.dryRun);
+          displayFinalMessage(result, !!options.dryRun);
+        } else {
+          // Preview mode: display where transactions were saved
+          console.log(chalk.green(`\n✓ Preview transactions saved to: ${options.preview}`));
+          console.log(chalk.cyan(`\nTransactions built: ${result.txids.length}`));
         }
-
-        // Phase 10: Display save confirmations & final messages
-        displayManifestSaved(manifestPath, history.totalDeployments, !!options.dryRun);
-        displayFinalMessage(result, !!options.dryRun);
       } catch (error) {
         console.error(chalk.red('\n❌ Deployment failed:\n'));
         console.error(chalk.red(formatError(error)));

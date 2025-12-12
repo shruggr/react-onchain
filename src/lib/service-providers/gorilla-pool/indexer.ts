@@ -6,20 +6,26 @@
 import axios from 'axios';
 import { IndexerService, GorillaPoolUtxo, UtxoQueryOptions } from '../IndexerService.js';
 import { GORILLA_POOL_INDEXER_URL, GORILLA_POOL_CONTENT_URL } from './constants.js';
-import { P2PKH, Utils } from '@bsv/sdk';
+import { P2PKH, Utils, Transaction } from '@bsv/sdk';
 import { VersionMetadata } from '../../../core/versioning/index.js';
 import { Utxo } from 'js-1sat-ord';
 import { formatError } from '../../../utils/errors.js';
+import { writeFile, mkdir } from 'fs/promises';
+import { join } from 'path';
 
 /**
  * IndexerService implementation for GorillaPool/1Sat Ordinals API
  */
 export class GorillaPoolIndexer extends IndexerService {
+  private previewDir?: string;
+
   constructor(
     baseUrl: string = GORILLA_POOL_INDEXER_URL,
-    contentUrl: string = GORILLA_POOL_CONTENT_URL
+    contentUrl: string = GORILLA_POOL_CONTENT_URL,
+    previewDir?: string
   ) {
     super(baseUrl, contentUrl);
+    this.previewDir = previewDir;
   }
 
   private parseOutput(output: string) {
@@ -123,8 +129,22 @@ export class GorillaPoolIndexer extends IndexerService {
   /**
    * Broadcast a raw transaction
    * Endpoint: POST /tx
+   *
+   * In preview mode, saves transaction to file instead of broadcasting
    */
   async broadcastTransaction(rawTxHex: string): Promise<string> {
+    if (this.previewDir) {
+      await mkdir(this.previewDir, { recursive: true });
+
+      const tx = Transaction.fromHex(rawTxHex);
+      const txid = tx.id('hex') as string;
+
+      const filePath = join(this.previewDir, `${txid}.hex`);
+      await writeFile(filePath, rawTxHex, 'utf-8');
+
+      return txid;
+    }
+
     const url = `${this.baseUrl}/v5/tx`;
 
     try {

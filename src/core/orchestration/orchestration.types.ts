@@ -20,6 +20,8 @@ export interface DeploymentConfig {
   satsPerKb?: number;
   /** Dry run mode - simulate without broadcasting */
   dryRun?: boolean;
+  /** Preview mode - build transactions and save to this directory instead of broadcasting */
+  previewDir?: string;
 
   // Service configuration
   /** Ordinal content delivery URL */

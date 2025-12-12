@@ -164,7 +164,7 @@ export async function deployToChain(
   const primaryContentUrl = ordinalContentUrl || envConfig.ordinalContentUrl;
   const paymentPk = initializePaymentKey(paymentKey, dryRun || false);
   const destinationAddress = paymentPk.toAddress().toString();
-  const indexer = createIndexer(ordinalIndexerUrl);
+  const indexer = createIndexer(ordinalIndexerUrl, config.previewDir);
 
   // Step 1: Analyze build directory
   callbacks?.onAnalysisStart?.();

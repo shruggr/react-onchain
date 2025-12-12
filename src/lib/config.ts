@@ -130,12 +130,13 @@ export function getAllIndexerConfigs(): BrowserIndexerConfig[] {
  * Create an IndexerService instance
  *
  * @param url - Optional custom indexer URL (defaults to GorillaPool)
+ * @param previewDir - Optional preview directory for saving transactions instead of broadcasting
  * @returns IndexerService instance
  */
-export function createIndexer(url?: string): IndexerService {
+export function createIndexer(url?: string, previewDir?: string): IndexerService {
   const indexerUrl = url || config.ordinalIndexerUrl;
 
   // For now, we only have GorillaPoolIndexer
   // In the future, we could detect the service type from URL or add more implementations
-  return new GorillaPoolIndexer(indexerUrl);
+  return new GorillaPoolIndexer(indexerUrl, undefined, previewDir);
 }
